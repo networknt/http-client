@@ -2,6 +2,7 @@
 
 **Commits:**
 
+- upgrade central-publishing to 0.12.0 from 0.11.0 ([be4d3a7](https://github.com/networknt/http-client/commit/be4d3a7e43dcdcdd2de169cfc6b3358809f6bd2e)) (by Steve Hu)
 - upgrade to version 2.4.2 before release in patch branch ([1b1b530](https://github.com/networknt/http-client/commit/1b1b530cc5af620cb0182ebb3864504042d01162)) (by Steve Hu)
 - upgrade jackson to 2.22.4 from 2.22.3 ([d289fb3](https://github.com/networknt/http-client/commit/d289fb3789fe193e546c988bb10263208ed91a03)) (by Steve Hu)
 
