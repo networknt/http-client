@@ -14,9 +14,11 @@ import org.junit.jupiter.params.provider.EnumSource;
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -80,6 +82,48 @@ class OAuthClientTest {
         proxied.stop(0);
         proxy.stop(0);
         reload(original);
+    }
+
+    @Test
+    void oneArgumentSamlRequestSendsBothAssertionsWithoutBasicAuth() throws Exception {
+        record Submission(String method, String contentType, String authorization, String body) {}
+        var received = new CompletableFuture<Submission>();
+        direct.createContext("/saml", exchange -> {
+            try (exchange) {
+                var headers = exchange.getRequestHeaders();
+                received.complete(new Submission(exchange.getRequestMethod(), headers.getFirst("Content-Type"),
+                        headers.getFirst("Authorization"), new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+                byte[] response = "{\"access_token\":\"issued\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+            }
+        });
+
+        var request = new SAMLBearerRequest("saml+assertion/=", "client.assertion.fixture");
+        request.setServerUrl(url(false));
+        request.setUri("/saml");
+        request.setProxyHost(null);
+        try (var tls = mockStatic(HttpClientRequest.class)) {
+            tls.when(HttpClientRequest::createSSLContext).thenReturn(SSLContext.getDefault());
+            var result = OauthHelper.getTokenFromSamlResult(request);
+            assertTrue(result.isSuccess());
+            assertEquals("issued", result.getResult().getAccessToken());
+        }
+
+        var submission = received.get(5, TimeUnit.SECONDS);
+        assertEquals("POST", submission.method());
+        assertEquals("application/x-www-form-urlencoded", submission.contentType());
+        var form = new HashMap<String, String>();
+        for (String pair : submission.body().split("&")) {
+            String[] field = pair.split("=", 2);
+            form.put(field[0], URLDecoder.decode(field[1], StandardCharsets.UTF_8));
+        }
+        assertEquals("urn:ietf:params:oauth:grant-type:saml2-bearer", form.get("grant_type"));
+        assertEquals("saml+assertion/=", form.get("assertion"));
+        assertEquals("urn:ietf:params:oauth:client-assertion-type:jwt-bearer", form.get("client_assertion_type"));
+        assertEquals("client.assertion.fixture", form.get("client_assertion"));
+        assertNull(submission.authorization());
     }
 
     private enum Operation { TOKEN, SAML, EXCHANGE, SIGN, DEREF, INTROSPECT }

@@ -1,5 +1,7 @@
 ## Unreleased
 
+- The one-argument `OauthHelper.getTokenFromSamlResult` now sends the SAML bearer grant, SAML assertion and JWT client assertion. See [#74](https://github.com/networknt/http-client/issues/74).
+
 - OAuth token, signing and dereference requests now use the client for their proxy and HTTP version. Reloading client configuration no longer interrupts a request that has already selected a client. See [#71](https://github.com/networknt/http-client/issues/71).
 
 - OAuth introspection now reuses HTTP clients by proxy host, port and HTTP version. Reloading the client configuration replaces the cache. See [light-4j #2917](https://github.com/networknt/light-4j/issues/2917).
