@@ -77,12 +77,7 @@ public class OauthHelper {
     // Keep their contents out of diagnostics, including nested exception messages.
     private static final Logger logger = LoggerFactory.getLogger(OauthHelper.class);
 
-    private static volatile ClientConfig clientConfig = ClientConfig.get();
-    private static volatile HttpClient tokenClient = null;
-    private static volatile IntrospectionClients introspectionClients =
-            new IntrospectionClients(clientConfig, Map.of());
-    private static volatile HttpClient signClient = null;
-    private static volatile HttpClient derefClient = null;
+    private static volatile OAuthClients oauthClients = new OAuthClients(ClientConfig.get(), Map.of());
 
     /**
      * Get an access token from the token service. A Result of TokenResponse will be
@@ -109,48 +104,12 @@ public class OauthHelper {
      * @return Result of TokenResponse or error Status.
      */
     public static Result<TokenResponse> getTokenResult(TokenRequest tokenRequest, String envTag) {
-        // As the tokenClient will be reused frequently, we create it once and cache it.
-        if (tokenClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (tokenClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (logger.isTraceEnabled())
-                            logger.trace("proxyHost = " + tokenRequest.getProxyHost() + " proxyPort = "
-                                    + tokenRequest.getProxyPort());
-                        if (!StringUtils.isBlank(tokenRequest.getProxyHost()))
-                            clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(tokenRequest.getProxyHost(),
-                                    tokenRequest.getProxyPort() == 0 ? 443 : tokenRequest.getProxyPort())));
-                        if (tokenRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        tokenClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
-                    }
-                }
-            }
+        final HttpClient client;
+        try {
+            client = oauthClient(tokenRequest.getProxyHost(), tokenRequest.getProxyPort(), tokenRequest.isEnableHttp2());
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
         }
         try {
             String serverUrl = tokenRequest.getServerUrl();
@@ -165,7 +124,7 @@ public class OauthHelper {
             IClientRequestComposable requestComposer = ClientRequestComposerProvider.getInstance().getComposer(
                     ClientRequestComposerProvider.ClientRequestComposers.CLIENT_CREDENTIAL_REQUEST_COMPOSER);
             final HttpRequest request = requestComposer.composeClientRequest(tokenRequest);
-            CompletableFuture<HttpResponse<String>> response = tokenClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             String body = response.thenApply(HttpResponse::body).get();
             HttpHeaders headers = response.thenApply(HttpResponse::headers).get();
@@ -205,44 +164,12 @@ public class OauthHelper {
      * @return Result that contains TokenResponse or error status when failed.
      */
     public static Result<TokenResponse> getSignResult(SignRequest signRequest, String envTag) {
-        if (signClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (signClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (signRequest.getProxyHost() != null)
-                            clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(signRequest.getProxyHost(),
-                                    signRequest.getProxyPort() == 0 ? 443 : signRequest.getProxyPort())));
-                        if (signRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        signClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
-                    }
-                }
-            }
+        final HttpClient client;
+        try {
+            client = oauthClient(signRequest.getProxyHost(), signRequest.getProxyPort(), signRequest.isEnableHttp2());
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
         }
         try {
             String serverUrl = signRequest.getServerUrl();
@@ -269,7 +196,7 @@ public class OauthHelper {
 
             HttpRequest request = requestBuilder.build();
 
-            CompletableFuture<HttpResponse<String>> response = signClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             String body = response.thenApply(HttpResponse::body).get();
             HttpHeaders headers = response.thenApply(HttpResponse::headers).get();
@@ -306,44 +233,12 @@ public class OauthHelper {
      * @return Result of TokenResponse or error Status.
      */
     public static Result<TokenResponse> getTokenFromSamlResult(SAMLBearerRequest tokenRequest, String envTag) {
-        if (tokenClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (tokenClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (tokenRequest.getProxyHost() != null)
-                            clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(tokenRequest.getProxyHost(),
-                                    tokenRequest.getProxyPort() == 0 ? 443 : tokenRequest.getProxyPort())));
-                        if (tokenRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        tokenClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
-                    }
-                }
-            }
+        final HttpClient client;
+        try {
+            client = oauthClient(tokenRequest.getProxyHost(), tokenRequest.getProxyPort(), tokenRequest.isEnableHttp2());
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
         }
         try {
             String serverUrl = tokenRequest.getServerUrl();
@@ -357,7 +252,7 @@ public class OauthHelper {
             IClientRequestComposable requestComposer = ClientRequestComposerProvider.getInstance()
                     .getComposer(ClientRequestComposerProvider.ClientRequestComposers.SAML_BEARER_REQUEST_COMPOSER);
             final HttpRequest request = requestComposer.composeClientRequest(tokenRequest);
-            CompletableFuture<HttpResponse<String>> response = tokenClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             String body = response.thenApply(HttpResponse::body).get();
             HttpHeaders headers = response.thenApply(HttpResponse::headers).get();
@@ -395,44 +290,12 @@ public class OauthHelper {
      */
     public static Result<TokenResponse> getTokenFromTokenExchangeResult(TokenExchangeRequest tokenRequest,
             String envTag) {
-        if (tokenClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (tokenClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (tokenRequest.getProxyHost() != null)
-                            clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(tokenRequest.getProxyHost(),
-                                    tokenRequest.getProxyPort() == 0 ? 443 : tokenRequest.getProxyPort())));
-                        if (tokenRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        tokenClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
-                    }
-                }
-            }
+        final HttpClient client;
+        try {
+            client = oauthClient(tokenRequest.getProxyHost(), tokenRequest.getProxyPort(), tokenRequest.isEnableHttp2());
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
         }
         try {
             String serverUrl = tokenRequest.getServerUrl();
@@ -446,7 +309,7 @@ public class OauthHelper {
             IClientRequestComposable requestComposer = ClientRequestComposerProvider.getInstance()
                     .getComposer(ClientRequestComposerProvider.ClientRequestComposers.TOKEN_EXCHANGE_REQUEST_COMPOSER);
             final HttpRequest request = requestComposer.composeClientRequest(tokenRequest);
-            CompletableFuture<HttpResponse<String>> response = tokenClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             String body = response.thenApply(HttpResponse::body).get();
             HttpHeaders headers = response.thenApply(HttpResponse::headers).get();
@@ -556,28 +419,30 @@ public class OauthHelper {
         }
     }
 
-    record IntrospectionKey(String proxyHost, int proxyPort, boolean http2) {
-        static IntrospectionKey from(IntrospectionRequest request) {
-            String host = request.getProxyHost();
-            if (StringUtils.isBlank(host)) return new IntrospectionKey(null, 0, request.isEnableHttp2());
-            int port = request.getProxyPort() == 0 ? 443 : request.getProxyPort();
-            return new IntrospectionKey(host, port, request.isEnableHttp2());
+    record OAuthClientKey(String proxyHost, int proxyPort, boolean http2) {
+        OAuthClientKey {
+            if (StringUtils.isBlank(proxyHost)) {
+                proxyHost = null;
+                proxyPort = 0;
+            } else if (proxyPort == 0) {
+                proxyPort = 443;
+            }
         }
     }
 
-    // Publish the configuration and its clients together. Other OAuth clients reload independently.
-    record IntrospectionClients(ClientConfig config, Map<IntrospectionKey, HttpClient> clients) {}
+    // Replace the entire cache on reload. In-flight requests retain their selected client.
+    record OAuthClients(ClientConfig config, Map<OAuthClientKey, HttpClient> clients) {}
 
-    private static HttpClient introspectionClient(IntrospectionRequest request) throws IOException {
-        IntrospectionKey key = IntrospectionKey.from(request);
-        IntrospectionClients snapshot = introspectionClients;
+    private static HttpClient oauthClient(String proxyHost, int proxyPort, boolean http2) throws IOException {
+        OAuthClientKey key = new OAuthClientKey(proxyHost, proxyPort, http2);
+        OAuthClients snapshot = oauthClients;
         HttpClient cached = snapshot.clients().get(key);
         if (cached != null && snapshot.config() == ClientConfig.get()) return cached;
 
         synchronized (OauthHelper.class) {
             ClientConfig current = ClientConfig.get();
-            snapshot = introspectionClients;
-            Map<IntrospectionKey, HttpClient> clients = snapshot.config() == current ? snapshot.clients() : Map.of();
+            snapshot = oauthClients;
+            Map<OAuthClientKey, HttpClient> clients = snapshot.config() == current ? snapshot.clients() : Map.of();
             cached = clients.get(key);
             if (cached != null) return cached;
 
@@ -593,7 +458,7 @@ public class OauthHelper {
             HttpClient created = builder.build();
             var updated = new HashMap<>(clients);
             updated.put(key, created);
-            introspectionClients = new IntrospectionClients(current, Map.copyOf(updated));
+            oauthClients = new OAuthClients(current, Map.copyOf(updated));
             return created;
         }
     }
@@ -615,7 +480,8 @@ public class OauthHelper {
             String envTag) throws ClientException {
         HttpClient client;
         try {
-            client = introspectionClient(introspectionRequest);
+            client = oauthClient(introspectionRequest.getProxyHost(), introspectionRequest.getProxyPort(),
+                    introspectionRequest.isEnableHttp2());
         } catch (IOException e) {
             logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
             return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
@@ -686,43 +552,12 @@ public class OauthHelper {
      * @throws ClientException when error occurs.
      */
     public static String derefToken(DerefRequest derefRequest, String envTag) throws ClientException {
-        if (derefClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (derefClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (derefRequest.getProxyHost() != null)
-                            clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(derefRequest.getProxyHost(),
-                                    derefRequest.getProxyPort() == 0 ? 443 : derefRequest.getProxyPort())));
-                        if (derefRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        derefClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        throw new ClientException(e);
-                    }
-                }
-            }
+        final HttpClient client;
+        try {
+            client = oauthClient(derefRequest.getProxyHost(), derefRequest.getProxyPort(), derefRequest.isEnableHttp2());
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            throw new ClientException(e);
         }
         try {
             String serverUrl = derefRequest.getServerUrl();
@@ -743,7 +578,7 @@ public class OauthHelper {
             }
             HttpRequest request = requestBuilder.build();
 
-            CompletableFuture<HttpResponse<String>> response = derefClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             return response.thenApply(HttpResponse::body).get(ClientConfig.get().getRequest().getTimeout(),
                     TimeUnit.MILLISECONDS);

@@ -13,7 +13,6 @@ import org.mockito.MockedStatic;
 import org.slf4j.MDC;
 import javax.net.ssl.SSLContext;
 import java.util.Base64;
-import java.util.HashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import ch.qos.logback.core.read.ListAppender;
@@ -46,7 +45,7 @@ class OauthHelperLoggingTest {
     private Level previousLevel;
     private final Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
     private Level previousRootLevel;
-    private Map<String, Object> previousCaches;
+    private Object previousClients;
     private String previousHostnameVerification;
     private Map<String, String> previousMdc;
 
@@ -59,17 +58,14 @@ class OauthHelperLoggingTest {
         appender.list = new CopyOnWriteArrayList<>();
         appender.start();
         root.addAppender(appender);
-        previousCaches = new HashMap<>();
-        for (String field : List.of("tokenClient", "introspectionClients", "signClient", "derefClient", "clientConfig")) {
-            previousCaches.put(field, cache(field));
-        }
+        previousClients = cache("oauthClients");
         previousHostnameVerification = System.getProperty("jdk.internal.httpclient.disableHostnameVerification");
         previousMdc = MDC.getCopyOfContextMap();
     }
 
     @AfterEach
     void restoreLogging() throws Exception {
-        for (Map.Entry<String, Object> entry : previousCaches.entrySet()) cache(entry.getKey(), entry.getValue());
+        cache("oauthClients", previousClients);
         if (previousHostnameVerification == null) System.clearProperty("jdk.internal.httpclient.disableHostnameVerification");
         else System.setProperty("jdk.internal.httpclient.disableHostnameVerification", previousHostnameVerification);
         MDC.clear();
@@ -144,38 +140,12 @@ class OauthHelperLoggingTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void publicTokenRequestDoesNotLogClientSecrets() throws Exception {
-        HttpClient client = mock(HttpClient.class);
-        HttpResponse<String> response = mock(HttpResponse.class);
-        when(response.body()).thenReturn("{\"access_token\":\"access-canary\"}");
-        when(response.headers()).thenReturn(HttpHeaders.of(
-                Map.of("Content-Type", List.of("application/json")), (name, value) -> true));
-        when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
-                .thenReturn(CompletableFuture.completedFuture(response));
-        Field clientField = OauthHelper.class.getDeclaredField("tokenClient");
-        Field configField = OauthHelper.class.getDeclaredField("clientConfig");
-        clientField.setAccessible(true);
-        configField.setAccessible(true);
-        Object previousClient = clientField.get(null);
-        Object previousConfig = configField.get(null);
-        try {
-            clientField.set(null, client);
-            configField.set(null, ClientConfig.get());
-            TokenRequest request = new TokenRequest();
-            request.setServerUrl("https://example.invalid");
-            request.setUri("/token");
-            request.setGrantType("client_credentials");
-            request.setClientId("test-client");
-            request.setClientSecret("secret-canary");
-            Result<TokenResponse> result = OauthHelper.getTokenResult(request);
-            assertTrue(result.isSuccess());
-            assertEquals("access-canary", result.getResult().getAccessToken());
-            assertNoCanaries();
-        } finally {
-            clientField.set(null, previousClient);
-            configField.set(null, previousConfig);
-        }
+        cacheOAuthClient(httpResponse("{\"access_token\":\"access-canary\"}", "application/json", 200));
+        Result<TokenResponse> result = OauthHelper.getTokenResult(tokenRequest());
+        assertTrue(result.isSuccess());
+        assertEquals("access-canary", result.getResult().getAccessToken());
+        assertNoCanaries();
     }
 
     @Test
@@ -188,7 +158,7 @@ class OauthHelperLoggingTest {
     @Test
     void malformedProviderJsonDoesNotLeakThroughExceptions() throws Exception {
         HttpClient client = httpResponse("{\"access_token\": token-canary}", "application/json", 200);
-        cache("tokenClient", client);
+        cacheOAuthClient(client);
         assertTrue(OauthHelper.getTokenResult(tokenRequest()).isFailure());
         assertNoCanaries();
     }
@@ -198,7 +168,7 @@ class OauthHelperLoggingTest {
         long expiry = System.currentTimeMillis() / 1000 + 3600;
         String jwtToken = "header." + Base64.getUrlEncoder().withoutPadding().encodeToString(
                 ("{\"exp\":" + expiry + "}").getBytes(StandardCharsets.UTF_8)) + ".signature";
-        cache("tokenClient", httpResponse("{\"access_token\":\"" + jwtToken + "\"}", "application/json", 200));
+        cacheOAuthClient(httpResponse("{\"access_token\":\"" + jwtToken + "\"}", "application/json", 200));
         Jwt jwt = credentialsJwt();
         assertTrue(OauthHelper.populateCCToken(jwt).isSuccess());
         assertEquals(jwtToken, jwt.getJwt());
@@ -207,7 +177,7 @@ class OauthHelperLoggingTest {
 
     @Test
     void syncRefreshDoesNotLogNonJsonProviderErrorStatus() throws Exception {
-        cache("tokenClient", httpResponse("provider-canary", "text/plain", 400));
+        cacheOAuthClient(httpResponse("provider-canary", "text/plain", 400));
         Result<Jwt> result = OauthHelper.populateCCToken(credentialsJwt());
         assertTrue(result.isFailure());
         assertTrue(result.getError().getDescription().contains("provider-canary"));
@@ -216,7 +186,7 @@ class OauthHelperLoggingTest {
 
     @Test
     void asyncRefreshDoesNotLogJsonErrorStatus() throws Exception {
-        cache("tokenClient", httpResponse("{\"statusCode\":400,\"code\":\"provider-canary\","
+        cacheOAuthClient(httpResponse("{\"statusCode\":400,\"code\":\"provider-canary\","
                 + "\"message\":\"message-canary\",\"description\":\"description-canary\"}", "application/json", 400));
         Jwt jwt = credentialsJwt();
         jwt.setJwt("cached-token");
@@ -239,7 +209,7 @@ class OauthHelperLoggingTest {
         HttpClient client = mock(HttpClient.class);
         when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenThrow(new IllegalStateException("exception-canary", new RuntimeException("cause-canary")));
-        cache("tokenClient", client);
+        cacheOAuthClient(client);
         Jwt jwt = credentialsJwt();
         jwt.setExpire(System.currentTimeMillis() + 30_000);
         long previousRenewBefore = Jwt.getTokenRenewBeforeExpired();
@@ -265,7 +235,7 @@ class OauthHelperLoggingTest {
 
     @Test
     void introspectionDoesNotLogRequestOrResponseSecrets() throws Exception {
-        cacheIntrospectionClient(httpResponse("{\"sub\":\"identity-canary\"}", "application/json", 200));
+        cacheOAuthClient(httpResponse("{\"sub\":\"identity-canary\"}", "application/json", 200));
         IntrospectionRequest request = new IntrospectionRequest("token-canary");
         request.setServerUrl("https://example.invalid");
         request.setUri("/introspect");
@@ -322,7 +292,7 @@ class OauthHelperLoggingTest {
     @Test
     void discoveredTokenServiceIsUsedWithoutLoggingStaleUrl() throws Exception {
         HttpClient client = httpResponse("{\"access_token\":\"access-canary\"}", "application/json", 200);
-        cache("tokenClient", client);
+        cacheOAuthClient(client);
         TokenRequest request = tokenRequest();
         request.setServerUrl(null);
         request.setServiceId("oauth");
@@ -363,7 +333,7 @@ class OauthHelperLoggingTest {
         HttpClient client = httpResponse("unused", "application/json", 200);
         when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenThrow(new IllegalStateException("exception-canary", new RuntimeException("cause-canary")));
-        cacheIntrospectionClient(client);
+        cacheOAuthClient(client);
         IntrospectionRequest request = new IntrospectionRequest("token-canary");
         request.setServerUrl("https://example.invalid");
         request.setUri("/introspect");
@@ -375,8 +345,7 @@ class OauthHelperLoggingTest {
     @Test
     void otherTokenResponseCallersDoNotLogMalformedResponseExceptions() throws Exception {
         HttpClient client = httpResponse("{\"access_token\": token-canary}", "application/json", 200);
-        cache("tokenClient", client);
-        cache("signClient", client);
+        cacheOAuthClient(client);
         SignRequest sign = mock(SignRequest.class);
         when(sign.getServerUrl()).thenReturn("https://example.invalid");
         when(sign.getUri()).thenReturn("/sign");
@@ -442,13 +411,12 @@ class OauthHelperLoggingTest {
                 Map.of("Content-Type", List.of(type)), (name, value) -> true));
         when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenReturn(CompletableFuture.completedFuture(response));
-        cache("clientConfig", ClientConfig.get());
         return client;
     }
 
-    private static void cacheIntrospectionClient(HttpClient client) throws Exception {
-        var key = new OauthHelper.IntrospectionKey(null, 0, false);
-        cache("introspectionClients", new OauthHelper.IntrospectionClients(ClientConfig.get(), Map.of(key, client)));
+    private static void cacheOAuthClient(HttpClient client) throws Exception {
+        var key = new OauthHelper.OAuthClientKey(null, 0, false);
+        cache("oauthClients", new OauthHelper.OAuthClients(ClientConfig.get(), Map.of(key, client)));
     }
 
     private static Object cache(String name) throws Exception {
