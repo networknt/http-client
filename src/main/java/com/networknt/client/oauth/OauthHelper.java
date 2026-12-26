@@ -24,7 +24,6 @@ import com.networknt.config.JsonMapper;
 import com.networknt.exception.ClientException;
 import com.networknt.http.client.Headers;
 import com.networknt.http.client.HttpClientRequest;
-import com.networknt.http.client.ssl.TLSConfig;
 import com.networknt.monad.Failure;
 import com.networknt.monad.Result;
 import com.networknt.monad.Success;
@@ -372,30 +371,8 @@ public class OauthHelper {
             throw new ClientException(new Status(OAUTH_SERVER_URL_ERROR, "key"));
         }
         try {
-            // The key client is used only during the server startup or jwt key is rotated.
-            // Don't cache the keyClient.
-            HttpClientRequest.applyHostnameVerificationConfig(ClientConfig.get());
-            HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                    .followRedirects(HttpClient.Redirect.NORMAL)
-                    .connectTimeout(Duration.ofMillis(ClientConfig.get().getRequest().getConnectTimeout()))
-                    .sslContext(HttpClientRequest.createSSLContext());
-            if (!StringUtils.isBlank(keyRequest.getProxyHost()))
-                clientBuilder.proxy(ProxySelector.of(new InetSocketAddress(keyRequest.getProxyHost(),
-                        keyRequest.getProxyPort() == 0 ? 443 : keyRequest.getProxyPort())));
-            if (keyRequest.isEnableHttp2()) {
-                clientBuilder.version(HttpClient.Version.HTTP_2);
-            } else {
-                clientBuilder.version(HttpClient.Version.HTTP_1_1);
-            }
-
-            // this a workaround to bypass the hostname verification in jdk11 http client.
-            Map<String, Object> tlsMap = ClientConfig.get().getTlsConfig();
-            if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                    Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME, tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                final Properties props = System.getProperties();
-                props.setProperty("jdk.internal.httpclient.disableHostnameVerification", Boolean.TRUE.toString());
-            }
-            HttpClient keyClient = clientBuilder.build();
+            HttpClient keyClient = oauthClient(keyRequest.getProxyHost(), keyRequest.getProxyPort(),
+                    keyRequest.isEnableHttp2());
 
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
                     .timeout(Duration.ofMillis(ClientConfig.get().getRequest().getTimeout()))
