@@ -79,7 +79,8 @@ public class OauthHelper {
 
     private static volatile ClientConfig clientConfig = ClientConfig.get();
     private static volatile HttpClient tokenClient = null;
-    private static volatile HttpClient introspectionClient = null;
+    private static volatile IntrospectionClients introspectionClients =
+            new IntrospectionClients(clientConfig, Map.of());
     private static volatile HttpClient signClient = null;
     private static volatile HttpClient derefClient = null;
 
@@ -114,7 +115,6 @@ public class OauthHelper {
                 if (tokenClient == null || clientConfig != ClientConfig.get()) {
                     clientConfig = ClientConfig.get();
                     tokenClient = null;
-                    introspectionClient = null;
                     signClient = null;
                     derefClient = null;
                     try {
@@ -210,7 +210,6 @@ public class OauthHelper {
                 if (signClient == null || clientConfig != ClientConfig.get()) {
                     clientConfig = ClientConfig.get();
                     tokenClient = null;
-                    introspectionClient = null;
                     signClient = null;
                     derefClient = null;
                     try {
@@ -312,7 +311,6 @@ public class OauthHelper {
                 if (tokenClient == null || clientConfig != ClientConfig.get()) {
                     clientConfig = ClientConfig.get();
                     tokenClient = null;
-                    introspectionClient = null;
                     signClient = null;
                     derefClient = null;
                     try {
@@ -402,7 +400,6 @@ public class OauthHelper {
                 if (tokenClient == null || clientConfig != ClientConfig.get()) {
                     clientConfig = ClientConfig.get();
                     tokenClient = null;
-                    introspectionClient = null;
                     signClient = null;
                     derefClient = null;
                     try {
@@ -559,6 +556,48 @@ public class OauthHelper {
         }
     }
 
+    record IntrospectionKey(String proxyHost, int proxyPort, boolean http2) {
+        static IntrospectionKey from(IntrospectionRequest request) {
+            String host = request.getProxyHost();
+            if (StringUtils.isBlank(host)) return new IntrospectionKey(null, 0, request.isEnableHttp2());
+            int port = request.getProxyPort() == 0 ? 443 : request.getProxyPort();
+            return new IntrospectionKey(host, port, request.isEnableHttp2());
+        }
+    }
+
+    // Publish the configuration and its clients together. Other OAuth clients reload independently.
+    record IntrospectionClients(ClientConfig config, Map<IntrospectionKey, HttpClient> clients) {}
+
+    private static HttpClient introspectionClient(IntrospectionRequest request) throws IOException {
+        IntrospectionKey key = IntrospectionKey.from(request);
+        IntrospectionClients snapshot = introspectionClients;
+        HttpClient cached = snapshot.clients().get(key);
+        if (cached != null && snapshot.config() == ClientConfig.get()) return cached;
+
+        synchronized (OauthHelper.class) {
+            ClientConfig current = ClientConfig.get();
+            snapshot = introspectionClients;
+            Map<IntrospectionKey, HttpClient> clients = snapshot.config() == current ? snapshot.clients() : Map.of();
+            cached = clients.get(key);
+            if (cached != null) return cached;
+
+            HttpClientRequest.applyHostnameVerificationConfig(current);
+            HttpClient.Builder builder = HttpClient.newBuilder()
+                    .followRedirects(HttpClient.Redirect.NORMAL)
+                    .connectTimeout(Duration.ofMillis(current.getRequest().getConnectTimeout()))
+                    .sslContext(HttpClientRequest.createSSLContext())
+                    .version(key.http2() ? HttpClient.Version.HTTP_2 : HttpClient.Version.HTTP_1_1);
+            if (key.proxyHost() != null) {
+                builder.proxy(ProxySelector.of(new InetSocketAddress(key.proxyHost(), key.proxyPort())));
+            }
+            HttpClient created = builder.build();
+            var updated = new HashMap<>(clients);
+            updated.put(key, created);
+            introspectionClients = new IntrospectionClients(current, Map.copyOf(updated));
+            return created;
+        }
+    }
+
     /**
      * Get the introspection of the simple web token from OAuth 2.0 provider with
      * the swt.
@@ -574,49 +613,12 @@ public class OauthHelper {
      */
     public static Result<String> getIntrospection(String token, IntrospectionRequest introspectionRequest,
             String envTag) throws ClientException {
-        if (introspectionClient == null || clientConfig != ClientConfig.get()) {
-            synchronized (OauthHelper.class) {
-                if (introspectionClient == null || clientConfig != ClientConfig.get()) {
-                    clientConfig = ClientConfig.get();
-                    tokenClient = null;
-                    introspectionClient = null;
-                    signClient = null;
-                    derefClient = null;
-                    try {
-                        HttpClientRequest.applyHostnameVerificationConfig(clientConfig);
-                        HttpClient.Builder clientBuilder = HttpClient.newBuilder()
-                                .followRedirects(HttpClient.Redirect.NORMAL)
-                                .connectTimeout(Duration.ofMillis(clientConfig.getRequest().getConnectTimeout()))
-                                .sslContext(HttpClientRequest.createSSLContext());
-                        if (logger.isTraceEnabled())
-                            logger.trace("proxyHost = " + introspectionRequest.getProxyHost() + " proxyPort = "
-                                    + introspectionRequest.getProxyPort());
-                        if (!StringUtils.isBlank(introspectionRequest.getProxyHost()))
-                            clientBuilder
-                                    .proxy(ProxySelector.of(new InetSocketAddress(introspectionRequest.getProxyHost(),
-                                            introspectionRequest.getProxyPort() == 0 ? 443
-                                                    : introspectionRequest.getProxyPort())));
-                        if (introspectionRequest.isEnableHttp2()) {
-                            clientBuilder.version(HttpClient.Version.HTTP_2);
-                        } else {
-                            clientBuilder.version(HttpClient.Version.HTTP_1_1);
-                        }
-                        // this a workaround to bypass the hostname verification in jdk11 http client.
-                        Map<String, Object> tlsMap = clientConfig.getTlsConfig();
-                        if (tlsMap == null || tlsMap.get(TLSConfig.VERIFY_HOSTNAME) == null || !Boolean.TRUE.equals(
-                                Config.loadBooleanValue(TLSConfig.VERIFY_HOSTNAME,
-                                        tlsMap.get(TLSConfig.VERIFY_HOSTNAME)))) {
-                            final Properties props = System.getProperties();
-                            props.setProperty("jdk.internal.httpclient.disableHostnameVerification",
-                                    Boolean.TRUE.toString());
-                        }
-                        introspectionClient = clientBuilder.build();
-                    } catch (IOException e) {
-                        logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
-                        return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
-                    }
-                }
-            }
+        HttpClient client;
+        try {
+            client = introspectionClient(introspectionRequest);
+        } catch (IOException e) {
+            logger.error("Cannot create OAuth HTTP client; exception type: {}", e.getClass().getSimpleName());
+            return Failure.of(new Status(TLS_TRUSTSTORE_ERROR));
         }
 
         String serverUrl = introspectionRequest.getServerUrl();
@@ -649,7 +651,7 @@ public class OauthHelper {
 
             HttpRequest request = requestBuilder.build();
 
-            CompletableFuture<HttpResponse<String>> response = introspectionClient.sendAsync(request,
+            CompletableFuture<HttpResponse<String>> response = client.sendAsync(request,
                     HttpResponse.BodyHandlers.ofString());
             String body = response.thenApply(HttpResponse::body).get();
             return Success.of(body);
@@ -689,7 +691,6 @@ public class OauthHelper {
                 if (derefClient == null || clientConfig != ClientConfig.get()) {
                     clientConfig = ClientConfig.get();
                     tokenClient = null;
-                    introspectionClient = null;
                     signClient = null;
                     derefClient = null;
                     try {

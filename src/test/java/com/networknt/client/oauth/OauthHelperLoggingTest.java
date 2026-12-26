@@ -60,7 +60,7 @@ class OauthHelperLoggingTest {
         appender.start();
         root.addAppender(appender);
         previousCaches = new HashMap<>();
-        for (String field : List.of("tokenClient", "introspectionClient", "signClient", "derefClient", "clientConfig")) {
+        for (String field : List.of("tokenClient", "introspectionClients", "signClient", "derefClient", "clientConfig")) {
             previousCaches.put(field, cache(field));
         }
         previousHostnameVerification = System.getProperty("jdk.internal.httpclient.disableHostnameVerification");
@@ -265,7 +265,7 @@ class OauthHelperLoggingTest {
 
     @Test
     void introspectionDoesNotLogRequestOrResponseSecrets() throws Exception {
-        cache("introspectionClient", httpResponse("{\"sub\":\"identity-canary\"}", "application/json", 200));
+        cacheIntrospectionClient(httpResponse("{\"sub\":\"identity-canary\"}", "application/json", 200));
         IntrospectionRequest request = new IntrospectionRequest("token-canary");
         request.setServerUrl("https://example.invalid");
         request.setUri("/introspect");
@@ -363,7 +363,7 @@ class OauthHelperLoggingTest {
         HttpClient client = httpResponse("unused", "application/json", 200);
         when(client.sendAsync(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
                 .thenThrow(new IllegalStateException("exception-canary", new RuntimeException("cause-canary")));
-        cache("introspectionClient", client);
+        cacheIntrospectionClient(client);
         IntrospectionRequest request = new IntrospectionRequest("token-canary");
         request.setServerUrl("https://example.invalid");
         request.setUri("/introspect");
@@ -444,6 +444,11 @@ class OauthHelperLoggingTest {
                 .thenReturn(CompletableFuture.completedFuture(response));
         cache("clientConfig", ClientConfig.get());
         return client;
+    }
+
+    private static void cacheIntrospectionClient(HttpClient client) throws Exception {
+        var key = new OauthHelper.IntrospectionKey(null, 0, false);
+        cache("introspectionClients", new OauthHelper.IntrospectionClients(ClientConfig.get(), Map.of(key, client)));
     }
 
     private static Object cache(String name) throws Exception {
