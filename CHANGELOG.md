@@ -1,5 +1,7 @@
 ## Unreleased
 
+- OAuth key lookups now reuse the HTTP client for the configured proxy and HTTP version until client configuration reloads. See [#75](https://github.com/networknt/http-client/issues/75).
+
 - The one-argument `OauthHelper.getTokenFromSamlResult` now sends the SAML bearer grant, SAML assertion and JWT client assertion. See [#74](https://github.com/networknt/http-client/issues/74).
 
 - OAuth token, signing and dereference requests now use the client for their proxy and HTTP version. Reloading client configuration no longer interrupts a request that has already selected a client. See [#71](https://github.com/networknt/http-client/issues/71).

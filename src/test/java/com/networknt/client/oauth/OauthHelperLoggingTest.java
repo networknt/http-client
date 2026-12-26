@@ -8,10 +8,8 @@ import com.networknt.client.AuthServerConfig;
 import com.networknt.cluster.Cluster;
 import com.networknt.service.SingletonServiceFactory;
 import org.mockito.ArgumentCaptor;
-import com.networknt.http.client.HttpClientRequest;
 import org.mockito.MockedStatic;
 import org.slf4j.MDC;
-import javax.net.ssl.SSLContext;
 import java.util.Base64;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -250,20 +248,14 @@ class OauthHelperLoggingTest {
     @Test
     void keyEndpointErrorDoesNotLogRequestSecretOrProviderBody() throws Exception {
         HttpClient client = httpResponse("key-response-canary", "text/plain", 400);
-        HttpClient.Builder builder = mock(HttpClient.Builder.class, RETURNS_SELF);
-        when(builder.build()).thenReturn(client);
-        try (MockedStatic<HttpClient> http = mockStatic(HttpClient.class);
-             MockedStatic<HttpClientRequest> tls = mockStatic(HttpClientRequest.class)) {
-            http.when(HttpClient::newBuilder).thenReturn(builder);
-            tls.when(HttpClientRequest::createSSLContext).thenReturn(SSLContext.getDefault());
-            KeyRequest request = new KeyRequest("key-id");
-            request.setServerUrl("https://example.invalid");
-            request.setUri("/key");
-            request.setClientId("client");
-            request.setClientSecret("secret-canary");
-            assertEquals("key-response-canary", OauthHelper.getKey(request));
-            assertNoCanaries();
-        }
+        cacheOAuthClient(client);
+        KeyRequest request = new KeyRequest("key-id");
+        request.setServerUrl("https://example.invalid");
+        request.setUri("/key");
+        request.setClientId("client");
+        request.setClientSecret("secret-canary");
+        assertEquals("key-response-canary", OauthHelper.getKey(request));
+        assertNoCanaries();
     }
 
     @Test

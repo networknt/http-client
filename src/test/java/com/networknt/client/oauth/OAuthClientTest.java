@@ -126,7 +126,7 @@ class OAuthClientTest {
         assertNull(submission.authorization());
     }
 
-    private enum Operation { TOKEN, SAML, EXCHANGE, SIGN, DEREF, INTROSPECT }
+    private enum Operation { TOKEN, SAML, EXCHANGE, SIGN, DEREF, INTROSPECT, KEY }
 
     private String url(boolean useProxy) {
         return "http://127.0.0.1:" + (useProxy ? proxied : direct).getAddress().getPort();
@@ -154,6 +154,15 @@ class OAuthClientTest {
     private String call(Operation operation, boolean useProxy, boolean http2) throws Exception {
         String host = useProxy ? "127.0.0.1" : null;
         int port = useProxy ? proxy.getAddress().getPort() : 0;
+        if (operation == Operation.KEY) {
+            var request = new KeyRequest("fixture");
+            request.setServerUrl(url(useProxy));
+            request.setUri("/keys");
+            request.setEnableHttp2(http2);
+            request.setProxyHost(host);
+            request.setProxyPort(port);
+            return OauthHelper.getKey(request);
+        }
         if (operation == Operation.INTROSPECT) {
             var request = new IntrospectionRequest("fixture");
             request.setServerUrl(url(useProxy));
@@ -239,6 +248,20 @@ class OAuthClientTest {
             when(request.getProxyHost()).thenReturn("127.0.0.1");
             when(request.getProxyPort()).thenReturn(direct.getAddress().getPort());
             assertEquals("direct/http1", OauthHelper.getSignResult(request).getResult().getAccessToken());
+            tls.verify(HttpClientRequest::createSSLContext, times(2));
+        }
+    }
+
+    @Test
+    void keyLookupsReuseOneClientUntilReload() throws Exception {
+        try (var tls = mockStatic(HttpClientRequest.class)) {
+            tls.when(HttpClientRequest::createSSLContext).thenReturn(SSLContext.getDefault());
+            for (int i = 0; i < 3; i++) {
+                assertEquals("direct/http1", call(Operation.KEY, false, false));
+            }
+            tls.verify(HttpClientRequest::createSSLContext, times(1));
+            reloadClient();
+            assertEquals("direct/http1", call(Operation.KEY, false, false));
             tls.verify(HttpClientRequest::createSSLContext, times(2));
         }
     }
