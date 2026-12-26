@@ -218,7 +218,7 @@ public class OauthHelper {
      * @return Result of TokenResponse or error Status.
      */
     public static Result<TokenResponse> getTokenFromSamlResult(SAMLBearerRequest tokenRequest) {
-        return getTokenResult(tokenRequest, null);
+        return getTokenFromSamlResult(tokenRequest, null);
     }
 
     /**
