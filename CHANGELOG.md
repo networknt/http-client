@@ -1,3 +1,7 @@
+## Unreleased
+
+- OAuth introspection now reuses HTTP clients by proxy host, port and HTTP version. Reloading the client configuration replaces the cache. See [light-4j #2917](https://github.com/networknt/light-4j/issues/2917).
+
 ## [2.4.1](https://github.com/networknt/http-client/tree/2.4.1) (2026-10-11)
 
 **Commits:**
